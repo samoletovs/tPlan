@@ -45,7 +45,7 @@ export default function UploadProgram() {
     consecutiveEasyThreshold: Number(editProgressionRules.consecutiveEasyThreshold),
     levelUpAtMaxReps: editProgressionRules.levelUpAtMaxReps,
   };
-  const progressionRulesValid = !program?.progressionRules || isValidProgressionRules(progressionRules);
+  const progressionRulesValid = isValidProgressionRules(progressionRules);
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -138,7 +138,7 @@ export default function UploadProgram() {
         ...prepareReviewedProgram({
           program,
           exercises: editExercises,
-          ...(program.progressionRules ? { progressionRules } : {}),
+          progressionRules,
         }),
         name: editName,
         description: editDesc,
@@ -390,68 +390,62 @@ export default function UploadProgram() {
         {/* Progression Rules */}
         <div className="card">
           <label className="label">{t('upload.progressionRules')}</label>
-          {program.progressionRules ? (
-            <>
-              {progressionRulesValid && (
-                <div className="text-sm text-body">
-                  {t('upload.progressionDesc', {
-                    increment: progressionRules.repsIncrement,
-                    threshold: progressionRules.consecutiveEasyThreshold,
-                  })}
-                </div>
-              )}
-              <div className="flex gap-sm mt-sm">
-                <label style={{ flex: 1, minWidth: 0 }}>
-                  <span className="label">{t('upload.repsIncrement')}</span>
-                  <input
-                    className="input"
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={editProgressionRules.repsIncrement}
-                    onChange={e => setEditProgressionRules(prev => ({ ...prev, repsIncrement: e.target.value }))}
-                    aria-label={t('upload.repsIncrement')}
-                    aria-invalid={!progressionRulesValid}
-                  />
-                </label>
-                <label style={{ flex: 1, minWidth: 0 }}>
-                  <span className="label">{t('upload.consecutiveEasyThreshold')}</span>
-                  <input
-                    className="input"
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={editProgressionRules.consecutiveEasyThreshold}
-                    onChange={e => setEditProgressionRules(prev => ({ ...prev, consecutiveEasyThreshold: e.target.value }))}
-                    aria-label={t('upload.consecutiveEasyThreshold')}
-                    aria-invalid={!progressionRulesValid}
-                  />
-                </label>
-              </div>
-              <div className="pref-row mt-md">
-                <span className="pref-label">{t('upload.levelUpAtMaxReps')}</span>
-                <button
-                  className={`toggle-track${editProgressionRules.levelUpAtMaxReps ? ' on' : ''}`}
-                  onClick={() => setEditProgressionRules(prev => ({
-                    ...prev,
-                    levelUpAtMaxReps: !prev.levelUpAtMaxReps,
-                  }))}
-                  disabled={step === 'saving'}
-                  role="switch"
-                  aria-checked={editProgressionRules.levelUpAtMaxReps}
-                  aria-label={t('upload.levelUpAtMaxReps')}
-                >
-                  <span className="toggle-thumb" />
-                </button>
-              </div>
-              {!progressionRulesValid && (
-                <div className="error-toast mt-sm" role="alert">
-                  {t('upload.invalidProgressionRules')}
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="text-sm text-body">{t('upload.progressionRulesMissing')}</div>
+          {progressionRulesValid && (
+            <div className="text-sm text-body">
+              {t('upload.progressionDesc', {
+                increment: progressionRules.repsIncrement,
+                threshold: progressionRules.consecutiveEasyThreshold,
+              })}
+            </div>
+          )}
+          <div className="flex gap-sm mt-sm">
+            <label style={{ flex: 1, minWidth: 0 }}>
+              <span className="label">{t('upload.repsIncrement')}</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                step={1}
+                value={editProgressionRules.repsIncrement}
+                onChange={e => setEditProgressionRules(prev => ({ ...prev, repsIncrement: e.target.value }))}
+                aria-label={t('upload.repsIncrement')}
+                aria-invalid={!progressionRulesValid}
+              />
+            </label>
+            <label style={{ flex: 1, minWidth: 0 }}>
+              <span className="label">{t('upload.consecutiveEasyThreshold')}</span>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                step={1}
+                value={editProgressionRules.consecutiveEasyThreshold}
+                onChange={e => setEditProgressionRules(prev => ({ ...prev, consecutiveEasyThreshold: e.target.value }))}
+                aria-label={t('upload.consecutiveEasyThreshold')}
+                aria-invalid={!progressionRulesValid}
+              />
+            </label>
+          </div>
+          <div className="pref-row mt-md">
+            <span className="pref-label">{t('upload.levelUpAtMaxReps')}</span>
+            <button
+              className={`toggle-track${editProgressionRules.levelUpAtMaxReps ? ' on' : ''}`}
+              onClick={() => setEditProgressionRules(prev => ({
+                ...prev,
+                levelUpAtMaxReps: !prev.levelUpAtMaxReps,
+              }))}
+              disabled={step === 'saving'}
+              role="switch"
+              aria-checked={editProgressionRules.levelUpAtMaxReps}
+              aria-label={t('upload.levelUpAtMaxReps')}
+            >
+              <span className="toggle-thumb" />
+            </button>
+          </div>
+          {!progressionRulesValid && (
+            <div className="error-toast mt-sm" role="alert">
+              {t('upload.invalidProgressionRules')}
+            </div>
           )}
         </div>
 

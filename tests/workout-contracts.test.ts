@@ -437,7 +437,7 @@ describe('saved extraction contract', () => {
     expect(isValidProgressionRules({ ...progressionRules, consecutiveEasyThreshold: Number.NaN })).toBe(false);
   });
 
-  it('keeps omitted extracted rules out of the review controls and save payload', async () => {
+  it('lets athletes set and save rules when extraction omitted them', async () => {
     const { progressionRules: _rules, ...legacy } = program();
     const reviewed = prepareReviewedProgram({
       program: legacy,
@@ -463,17 +463,36 @@ describe('saved extraction contract', () => {
       api: { createProgram, extractProgramFromText: vi.fn(), navigate: vi.fn() },
     });
 
-    expect(review.html()).toContain(i18n.t('upload.progressionRulesMissing'));
-    expect(elements(review.tree(), 'input').some(input =>
-      input.props['aria-label'] === i18n.t('upload.repsIncrement')
-      || input.props['aria-label'] === i18n.t('upload.consecutiveEasyThreshold'),
-    )).toBe(false);
+    const increment = elements(review.tree(), 'input')
+      .find(input => input.props['aria-label'] === i18n.t('upload.repsIncrement'));
+    const threshold = elements(review.tree(), 'input')
+      .find(input => input.props['aria-label'] === i18n.t('upload.consecutiveEasyThreshold'));
+    const levelUp = buttons(review.tree())
+      .find(button => button.props['aria-label'] === i18n.t('upload.levelUpAtMaxReps'));
+    expect(increment).toBeDefined();
+    expect(threshold).toBeDefined();
+    expect(levelUp).toBeDefined();
+    increment!.props.onChange({ target: { value: '5' } });
+    threshold!.props.onChange({ target: { value: '3' } });
+    click(levelUp!);
+
     await click(buttons(review.tree())
       .find(button => button.props.children === i18n.t('upload.saveProgram'))!);
 
     expect(createProgram).toHaveBeenCalledOnce();
-    expect(Object.hasOwn(createProgram.mock.calls[0][0], 'progressionRules')).toBe(false);
+    expect(createProgram.mock.calls[0][0]).toMatchObject({
+      progressionRules: {
+        repsIncrement: 5,
+        consecutiveEasyThreshold: 3,
+        levelUpAtMaxReps: false,
+      },
+    });
     expect([...h.saved.values()]).toHaveLength(1);
+    expect(JSON.parse(String([...h.saved.values()][0].progressionRules))).toEqual({
+      repsIncrement: 5,
+      consecutiveEasyThreshold: 3,
+      levelUpAtMaxReps: false,
+    });
   });
 
   it('saves edited progression rules from review through the create-program payload', async () => {
