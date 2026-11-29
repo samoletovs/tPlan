@@ -17,7 +17,7 @@ import lv from '../src/i18n/lv.json';
 import es from '../src/i18n/es.json';
 import { validateProgramSchedule } from '../api/src/services/program-schedule';
 import { CC_PROGRAM } from '../api/src/data/cc-program';
-import { isValidProgressionRules, prepareReviewedProgram } from '../src/utils/programReview';
+import { DEFAULT_PROGRESSION_RULES, isValidProgressionRules, prepareReviewedProgram } from '../src/utils/programReview';
 import type { ExerciseStep } from '../src/types';
 
 interface Request {
@@ -578,6 +578,97 @@ describe('saved extraction contract', () => {
     expect(save?.props.disabled).toBe(true);
     await click(save!);
     expect(createProgram).not.toHaveBeenCalled();
+  });
+
+  async function reviewUpload(extracted: Row) {
+    const h = harness();
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: {
+      en: { translation: en },
+    } });
+    const createProgram = vi.fn(async (value: unknown) => h.save(value));
+    const page = renderPage({
+      file: 'UploadProgram',
+      initialState: [],
+      translate: (key, options) => i18n.t(key, options),
+      api: {
+        createProgram,
+        extractProgramFromText: vi.fn(async () => ({ program: extracted, confidence: 90, warnings: [] })),
+        navigate: vi.fn(),
+      },
+    });
+    const upload = elements(page.tree(), 'input').find(input => input.props.type === 'file');
+    await (upload!.props.onChange as (event: unknown) => Promise<void>)({ target: { files: [{
+      name: 'methodology.txt', size: 200, text: async () => 'Synthetic methodology. '.repeat(10),
+    }] } });
+    const controls = () => {
+      const tree = page.tree();
+      return {
+        increment: elements(tree, 'input')
+          .find(input => input.props['aria-label'] === i18n.t('upload.repsIncrement'))!,
+        threshold: elements(tree, 'input')
+          .find(input => input.props['aria-label'] === i18n.t('upload.consecutiveEasyThreshold'))!,
+        levelUp: buttons(tree)
+          .find(button => button.props['aria-label'] === i18n.t('upload.levelUpAtMaxReps'))!,
+        save: buttons(tree)
+          .find(button => button.props.children === i18n.t('upload.saveProgram'))!,
+      };
+    };
+    return { h, i18n, page, controls, createProgram };
+  }
+
+  it('enters review with the shared defaults when the extraction omitted progression rules', async () => {
+    const { progressionRules: _rules, ...legacy } = program();
+    const { h, i18n, page, controls, createProgram } = await reviewUpload(legacy);
+
+    const { increment, threshold, levelUp, save } = controls();
+    expect(increment.props.value).toBe(String(DEFAULT_PROGRESSION_RULES.repsIncrement));
+    expect(threshold.props.value).toBe(String(DEFAULT_PROGRESSION_RULES.consecutiveEasyThreshold));
+    expect(levelUp.props['aria-checked']).toBe(DEFAULT_PROGRESSION_RULES.levelUpAtMaxReps);
+    expect(page.html()).toContain(i18n.t('upload.progressionDefaults'));
+    expect(page.html()).toContain(i18n.t('upload.levelUpEnabledDesc'));
+
+    await click(save);
+    expect(createProgram.mock.calls[0][0]).toMatchObject({ progressionRules: DEFAULT_PROGRESSION_RULES });
+
+    // The API applies the same fallback to a program saved without rules.
+    const direct = harness();
+    await direct.save(legacy);
+    expect(JSON.parse(String([...direct.saved.values()][0].progressionRules))).toEqual(DEFAULT_PROGRESSION_RULES);
+    expect(JSON.parse(String([...h.saved.values()][0].progressionRules))).toEqual(DEFAULT_PROGRESSION_RULES);
+  });
+
+  it('enters review with extracted rules, describes level-up, and keeps settings the review does not edit', async () => {
+    const extracted = {
+      ...program(),
+      progressionRules: {
+        repsIncrement: 5, consecutiveEasyThreshold: 3, levelUpAtMaxReps: false, maxExercisesPerSession: 6,
+      },
+    };
+    const { h, i18n, page, controls, createProgram } = await reviewUpload(extracted);
+
+    expect(controls().increment.props.value).toBe('5');
+    expect(controls().threshold.props.value).toBe('3');
+    expect(controls().levelUp.props['aria-checked']).toBe(false);
+    expect(page.html()).not.toContain(i18n.t('upload.progressionDefaults'));
+    expect(page.html()).toContain(i18n.t('upload.levelUpDisabledDesc'));
+
+    click(controls().levelUp);
+    expect(page.html()).toContain(i18n.t('upload.levelUpEnabledDesc'));
+    expect(page.html()).not.toContain(i18n.t('upload.levelUpDisabledDesc'));
+    controls().increment.props.onChange({ target: { value: '4' } });
+
+    await click(controls().save);
+    const expected = {
+      repsIncrement: 4, consecutiveEasyThreshold: 3, levelUpAtMaxReps: true, maxExercisesPerSession: 6,
+    };
+    expect(createProgram.mock.calls[0][0]).toMatchObject({ progressionRules: expected });
+    expect(JSON.parse(String([...h.saved.values()][0].progressionRules))).toEqual(expected);
+  });
+
+  it('renders the level-up toggle as a non-submitting switch', async () => {
+    const { controls } = await reviewUpload(program());
+    expect(controls().levelUp.props).toMatchObject({ type: 'button', role: 'switch' });
   });
 
   it('rejects an empty generated session even for a valid legacy slot restriction', async () => {

@@ -2,7 +2,7 @@ import { useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { extractProgramFromText, createProgram } from '../services/api';
-import { isValidProgressionRules, prepareReviewedProgram } from '../utils/programReview';
+import { DEFAULT_PROGRESSION_RULES, isValidProgressionRules, prepareReviewedProgram } from '../utils/programReview';
 import type { ProgramExercise, ProgramLevel, ProgressionRules, ExtractionResult } from '../types';
 
 type Step = 'upload' | 'extracting' | 'review' | 'saving';
@@ -13,6 +13,14 @@ type ProgressionRulesDraft = Omit<ProgressionRules, 'repsIncrement' | 'consecuti
 
 const ACCEPTED_TYPES = ['.txt', '.md', '.pdf'];
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB
+
+function progressionRulesDraft(rules?: Partial<ProgressionRules>): ProgressionRulesDraft {
+  return {
+    repsIncrement: String(rules?.repsIncrement ?? DEFAULT_PROGRESSION_RULES.repsIncrement),
+    consecutiveEasyThreshold: String(rules?.consecutiveEasyThreshold ?? DEFAULT_PROGRESSION_RULES.consecutiveEasyThreshold),
+    levelUpAtMaxReps: rules?.levelUpAtMaxReps ?? DEFAULT_PROGRESSION_RULES.levelUpAtMaxReps,
+  };
+}
 
 export default function UploadProgram() {
   const { t } = useTranslation();
@@ -33,11 +41,7 @@ export default function UploadProgram() {
   const [editDesc, setEditDesc] = useState('');
   const [editType, setEditType] = useState<'calisthenics' | 'weights' | 'custom'>('custom');
   const [editExercises, setEditExercises] = useState<ProgramExercise[]>([]);
-  const [editProgressionRules, setEditProgressionRules] = useState<ProgressionRulesDraft>({
-    repsIncrement: '2',
-    consecutiveEasyThreshold: '2',
-    levelUpAtMaxReps: true,
-  });
+  const [editProgressionRules, setEditProgressionRules] = useState<ProgressionRulesDraft>(progressionRulesDraft());
   const [editingExIdx, setEditingExIdx] = useState<number | null>(null);
 
   const progressionRules: ProgressionRules = {
@@ -75,11 +79,7 @@ export default function UploadProgram() {
       setEditDesc(result.program.description || '');
       setEditType(result.program.type || 'custom');
       setEditExercises([...result.program.exercises]);
-      setEditProgressionRules({
-        repsIncrement: String(result.program.progressionRules?.repsIncrement ?? 2),
-        consecutiveEasyThreshold: String(result.program.progressionRules?.consecutiveEasyThreshold ?? 2),
-        levelUpAtMaxReps: result.program.progressionRules?.levelUpAtMaxReps ?? true,
-      });
+      setEditProgressionRules(progressionRulesDraft(result.program.progressionRules));
       setEditingExIdx(null);
       setStep('review');
     }
@@ -390,12 +390,15 @@ export default function UploadProgram() {
         {/* Progression Rules */}
         <div className="card">
           <label className="label">{t('upload.progressionRules')}</label>
+          {!program.progressionRules && (
+            <div className="text-sm text-secondary mb-sm">{t('upload.progressionDefaults')}</div>
+          )}
           {progressionRulesValid && (
             <div className="text-sm text-body">
-              {t('upload.progressionDesc', {
+              {`${t('upload.progressionDesc', {
                 increment: progressionRules.repsIncrement,
                 threshold: progressionRules.consecutiveEasyThreshold,
-              })}
+              })} ${t(progressionRules.levelUpAtMaxReps ? 'upload.levelUpEnabledDesc' : 'upload.levelUpDisabledDesc')}`}
             </div>
           )}
           <div className="flex gap-sm mt-sm">
@@ -429,6 +432,7 @@ export default function UploadProgram() {
           <div className="pref-row mt-md">
             <span className="pref-label">{t('upload.levelUpAtMaxReps')}</span>
             <button
+              type="button"
               className={`toggle-track${editProgressionRules.levelUpAtMaxReps ? ' on' : ''}`}
               onClick={() => setEditProgressionRules(prev => ({
                 ...prev,

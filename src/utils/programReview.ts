@@ -1,12 +1,26 @@
-import type { ExtractionResult, ProgramExercise, ProgressionRules } from '../types';
+import type { ExtractionResult, Program, ProgramExercise, ProgressionRules } from '../types';
 
-export function prepareReviewedProgram({
-  program, exercises, progressionRules,
-}: {
+// Review shows, and saving keeps, these values for any rule an extraction leaves out.
+// They match the fallback createProgram applies in api/src/functions/program-management.ts.
+export const DEFAULT_PROGRESSION_RULES: ProgressionRules = {
+  repsIncrement: 2,
+  consecutiveEasyThreshold: 2,
+  levelUpAtMaxReps: true,
+};
+
+interface ReviewedProgramInput {
   program: ExtractionResult['program'];
   exercises: ProgramExercise[];
   progressionRules?: ProgressionRules;
-}): ExtractionResult['program'] {
+}
+
+export function prepareReviewedProgram(
+  input: ReviewedProgramInput & { progressionRules: ProgressionRules },
+): Omit<Program, 'id' | 'createdAt'>;
+export function prepareReviewedProgram(input: ReviewedProgramInput): ExtractionResult['program'];
+export function prepareReviewedProgram({
+  program, exercises, progressionRules,
+}: ReviewedProgramInput): ExtractionResult['program'] {
   const ids = new Set(exercises.map(exercise => exercise.id));
   const trainingDays = Object.fromEntries(
     Object.entries(program.trainingDays ?? {})
@@ -19,7 +33,9 @@ export function prepareReviewedProgram({
   );
   return {
     ...program,
-    ...(progressionRules ? { progressionRules } : {}),
+    // Reviewed values win; extracted settings the review does not edit (such as
+    // maxExercisesPerSession, read by workout generation) are kept.
+    ...(progressionRules ? { progressionRules: { ...program.progressionRules, ...progressionRules } } : {}),
     exercises: exercises.map(exercise => ({
       ...exercise,
       // Only prune slots for deleted days when this extraction actually has day mappings.
