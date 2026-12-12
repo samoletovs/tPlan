@@ -10,6 +10,12 @@ which always sends `max_completion_tokens` and adds `reasoning_effort: "none"` o
 the resolved deployment is exactly `gpt-6-luna`, so the body stays valid for an older
 deployment name. Name the deployment exactly `gpt-6-luna`.
 
+## Diagram maintenance
+
+Update the [solution flow](README.md#solution-flow) in the same PR when a depicted
+trigger, decision, handoff, store or outcome changes. Check its source links and
+preview the diagram. An internal refactor that changes neither needs no redraw.
+
 ## Overview
 Research project exploring how AI agents can interpret training methodology books and generate personalized, progressive workout programs. Phase 1 (offline HTML workouts) is complete; Phase 2 is a React web app with Azure backend.
 
