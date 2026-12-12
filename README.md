@@ -3,6 +3,24 @@
 tPlan is an AI-assisted training coach that turns structured training
 methodologies into progressive workout plans.
 
+## Solution flow
+
+The program and training history determine the workout. Optional AI coaching
+can explain or encourage; it cannot change the exercises, sets or schedule.
+
+```mermaid
+flowchart TD
+    Program["Scheduled program and training day"] --> Plan["Build the workout using progression rules"]
+    History["Recent workout logs"] --> Plan
+    Plan --> Workout["Present the workout, with coaching text if available"]
+    Workout --> Train["Athlete trains and logs results and difficulty"]
+    Train --> History
+```
+
+Follow [workout generation](api/src/functions/workouts.ts) and
+[logging and progression updates](api/src/functions/logs.ts). If a requested
+coaching note cannot be honored, generation reports that instead of silently saving.
+
 ## Research question
 
 tPlan tests the NauroLabs question **"Where's the AI-human boundary?"** It asks
