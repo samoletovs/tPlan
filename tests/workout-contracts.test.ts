@@ -65,6 +65,7 @@ handlers = ['program-management', 'programs', 'workouts'] } = {}) {
   const routes: Record<string, Handler> = {};
   const saved = new Map<string, Row>();
   const workouts: Row[] = [];
+  const logRows: Row[] = [];
   const calls: Row[] = [];
   const requests: { url: string; headers: Record<string, string> }[] = [];
   const signals: AbortSignal[] = [];
@@ -100,9 +101,12 @@ handlers = ['program-management', 'programs', 'workouts'] } = {}) {
           },
           async *listEntities() { yield* saved.values(); },
         };
-        if (name === 'tplanUsers') return { getEntity: () => profileRead(() => ({
-          locale, currentLevels: JSON.stringify(currentLevels), preferences: '{}',
-        })) };
+        if (name === 'tplanUsers') return {
+          getEntity: () => profileRead(() => ({
+            locale, currentLevels: JSON.stringify(currentLevels), preferences: '{}',
+          })),
+          updateEntity: async (row: Row) => { currentLevels = object(JSON.parse(String(row.currentLevels))); },
+        };
         if (name === 'tplanSchedules') return { getEntity: () => profileRead(() => ({
           weeklySchedule: JSON.stringify({
             mon: scheduleSlots ?? (scheduled ? [{ programId: [...saved.keys()][0], slot: 'morning' }] : []),
@@ -111,14 +115,27 @@ handlers = ['program-management', 'programs', 'workouts'] } = {}) {
         })) };
         if (name === 'tplanLogs') return {
           async *listEntities() { for (const log of logs) yield { data: JSON.stringify(log) }; },
+          upsertEntity: async (row: Row) => {
+            logRows.push(row);
+            logs.push(object(JSON.parse(String(row.data))));
+          },
         };
-        if (name === 'tplanWorkouts') return { upsertEntity: async (row: Row) => { workouts.push(row); } };
+        if (name === 'tplanWorkouts') return {
+          upsertEntity: async (row: Row) => { workouts.push(row); },
+          getEntity: async (partition: string, id: string) => {
+            const row = workouts.findLast(item => item.partitionKey === partition && item.rowKey === id);
+            if (!row) throw new Error('Not found');
+            return row;
+          },
+          updateEntity: async () => {},
+        };
         throw new Error(`Unmocked table: ${name}`);
       },
     },
     '../memory/index.js': {
       recallForPrompt: async () => ({ block: '' }),
       fenceUserText: (_label: string, text: string) => `[data]${text}[/data]`,
+      rememberWorkout: async () => {},
     },
     '../services/pdf-parser.js': { parsePdf: () => { throw new Error('PDF not used in this test'); } },
   };
@@ -159,12 +176,14 @@ handlers = ['program-management', 'programs', 'workouts'] } = {}) {
     load(path.resolve('api', 'src', 'functions', `${name}.ts`));
   }
   return {
-    routes, saved, workouts, calls, requests, signals,
+    routes, saved, workouts, logRows, calls, requests, signals,
     rest: () => { scheduled = false; },
     maxProfileReadConcurrency: () => maxProfileReads,
     setSchedule: (slots: Row[]) => { scheduleSlots = slots; },
     setLogs: (entries: Row[]) => { logs = entries; },
     setLevels: (levels: Row) => { currentLevels = levels; },
+    levels: () => currentLevels,
+    log: (body: unknown) => routes.saveLogs(request(body)),
     save: (value: unknown = program()) => routes.createProgram(request(value)),
     generate: (userNote = '', session: 'morning' | 'evening' = 'morning') => routes.generateWorkout(request({
       date: '2026-09-07', session, userNote,
@@ -177,12 +196,16 @@ const LineChart = () => null;
 const BarChart = () => null;
 
 function renderPage({
-  file, initialState, translate, api, language = 'en',
+  file, initialState, translate, api, language = 'en', dir = 'pages', props = {}, user = null,
 }: {
   file: string; initialState: unknown[];
   translate: (key: string, options?: Record<string, unknown>) => string;
   api: Record<string, unknown>;
   language?: string;
+  /** Folder under src/ that holds the component. */
+  dir?: string;
+  props?: Row;
+  user?: Row | null;
 }) {
   const state = [...initialState];
   let cursor = 0;
@@ -198,6 +221,7 @@ function renderPage({
       },
       useRef: () => ({ current: null }),
       useEffect() {},
+      useCallback: (callback: unknown) => callback,
     },
     'react/jsx-runtime': jsxRuntime,
     'react-i18next': {
@@ -206,11 +230,12 @@ function renderPage({
     'react-router-dom': {
       Link: ({ to, children, ...props }: Row) => createElement('a', { href: to, ...props }, children as ReactNode),
       useNavigate: () => api.navigate ?? (() => {}),
+      useParams: () => ({}),
     },
     'chart.js': { Chart: { register() {} } },
     'react-chartjs-2': { Line: LineChart, Bar: BarChart },
     '../services/api': api,
-    '../context/AuthContext': { useAuth: () => ({ user: null }) },
+    '../context/AuthContext': { useAuth: () => ({ user }) },
   };
   function load(filename: string): Row {
     if (cache.has(filename)) return cache.get(filename)!;
@@ -233,10 +258,10 @@ function renderPage({
     }, { filename });
     return exports;
   }
-  const page = load(path.resolve('src', 'pages', `${file}.tsx`)).default;
+  const page = load(path.resolve('src', dir, `${file}.tsx`)).default;
   if (typeof page !== 'function') throw new Error('Missing page component');
   return {
-    tree: (): ReactNode => { cursor = 0; return page(); },
+    tree: (): ReactNode => { cursor = 0; return page(props); },
     html(): string { return renderToStaticMarkup(this.tree()); },
   };
 }
@@ -258,6 +283,63 @@ function elements(node: ReactNode, type: unknown): ReactElement<Row>[] {
 function click(button: ReactElement<Row>) {
   if (typeof button.props.onClick !== 'function') throw new Error('Missing click handler');
   return button.props.onClick({ stopPropagation() {} });
+}
+
+type Rating = 'easy' | 'normal' | 'hard';
+
+/** Completes an exercise step on the screen the workout page shows for it, rated `rating`. */
+function completeSet(step: Row, rating: Rating): Row {
+  // Like the workout page's StepRenderer: a step with a timer is a timed hold.
+  const timed = Boolean(step.timer);
+  let result: unknown;
+  const screen = renderPage({
+    dir: path.join('components', 'workout'),
+    file: timed ? 'TimedExerciseStep' : 'ExerciseStepCard',
+    // A finished hold: no seconds remaining, timer stopped, done.
+    initialState: timed ? [0, false, true] : [],
+    translate: key => key,
+    api: {},
+    props: { step, previousResults: [], onComplete: (logged: unknown) => { result = logged; } },
+  });
+  const press = (label: string) => {
+    const button = buttons(screen.tree()).find(candidate => candidate.props.children === label);
+    if (!button) throw new Error(`Missing button: ${label}`);
+    click(button);
+  };
+  press(`workout.${rating}`);
+  press('workout.completeSet');
+  return object(result);
+}
+
+/** The log the workout page saves once every exercise step is completed and rated `rating`. */
+async function logFromWorkoutScreen(workout: Row, rating: Rating): Promise<Row> {
+  const results = (workout.steps as Row[])
+    .filter(step => step.type === 'exercise')
+    .map(step => completeSet(step, rating));
+  let sent: unknown;
+  const page = renderPage({
+    file: 'WorkoutPage',
+    // workout, loading, generating, current, results, resting, restSeconds, started, completed
+    initialState: [workout, false, false, 0, results, false, 0, true, true],
+    translate: key => key,
+    api: { saveLog: async (log: unknown) => { sent = log; return log; } },
+    user: { userId: 'synthetic' },
+  });
+  const summary = page.tree();
+  if (!isValidElement<Row>(summary) || typeof summary.props.onSave !== 'function') {
+    throw new Error('Missing workout summary');
+  }
+  await summary.props.onSave(null, '');
+  return object(sent);
+}
+
+/** One completed set per exercise of a freshly generated workout, keyed by exercise id. */
+async function setsFromWorkoutScreen(h: ReturnType<typeof harness>, rating: Rating = 'normal') {
+  const response = await h.generate();
+  expect(response.status).toBe(201);
+  return new Map((object(response.jsonBody).steps as Row[])
+    .filter(step => step.type === 'exercise')
+    .map(step => [String(step.exerciseId), completeSet(step, rating)]));
 }
 
 describe('damaged program catalog UI', () => {
@@ -842,11 +924,13 @@ describe('workout generation edge cases', () => {
     row.trainingDays = JSON.stringify({
       'day-a': { label: 'A', exercises: ['demo', 'older', 'recent'] },
     });
+    // Sets in the shape the workout screen sends, not hand-written ids.
+    const sets = await setsFromWorkoutScreen(h);
     row.progressionRules = JSON.stringify({ maxExercisesPerSession: 1 });
     h.setLogs([
-      { date: '2026-09-03', exercises: [{ exerciseId: 'older' }] },
-      { date: '2026-09-05', exercises: [{ exerciseId: 'recent' }] },
-      { date: '2026-09-04', exercises: [{ exerciseId: 'demo' }] },
+      { date: '2026-09-03', exercises: [sets.get('older')] },
+      { date: '2026-09-05', exercises: [sets.get('recent')] },
+      { date: '2026-09-04', exercises: [sets.get('demo')] },
     ]);
 
     const response = await h.generate();
@@ -858,7 +942,8 @@ describe('workout generation edge cases', () => {
   it('fills the minimum exercise count from recently trained exercises when necessary', async () => {
     const h = harness();
     await h.save();
-    h.setLogs([{ date: '2026-09-06', exercises: [{ exerciseId: 'demo' }] }]);
+    const sets = await setsFromWorkoutScreen(h);
+    h.setLogs([{ date: '2026-09-06', exercises: [sets.get('demo')] }]);
 
     const response = await h.generate();
     expect(response.status).toBe(201);
@@ -874,16 +959,168 @@ describe('workout generation edge cases', () => {
       { programId: String(row.rowKey), slot: 'morning' },
       { programId: String(row.rowKey), slot: 'evening' },
     ]);
+    const sets = await setsFromWorkoutScreen(h);
     h.setLogs([
-      { date: '2026-09-06', programId: row.rowKey, exercises: [{ exerciseId: 'demo', actual: 4 }] },
-      { date: '2026-09-05', programId: row.rowKey, exercises: [] },
+      { date: '2026-09-06', exercises: [sets.get('demo')] },
+      { date: '2026-09-05', exercises: [] },
     ]);
 
     const response = await h.generate('', 'evening');
     expect(response.status).toBe(201);
     expect(object(response.jsonBody)).toMatchObject({
-      type: 'evening', streak: 3, previousResults: [{ exerciseId: 'demo', actual: 4 }],
+      type: 'evening', streak: 3,
+      previousResults: [{ exerciseId: 'demo', programId: row.rowKey, timed: false, actual: 2 }],
     });
+  });
+});
+
+describe('progression from the workout screen', () => {
+  // The repetition exercise plus a timed hold that starts on the first plank step.
+  function programWithHold() {
+    const draft = program();
+    return {
+      ...draft,
+      exercises: [...draft.exercises, {
+        id: 'hold', name: 'Hold', type: 'timed' as const, defaultSets: 1, defaultReps: 30,
+        technique: 'Hold steady.', tempo: 'hold', restBetweenSets: 0, startLevel: 1, slots: ['day-a'],
+      }],
+      trainingDays: { 'day-a': { exercises: ['demo', 'hold'], label: 'A' } },
+    };
+  }
+
+  async function today(h: ReturnType<typeof harness>): Promise<Row> {
+    const response = await h.generate();
+    expect(response.status).toBe(201);
+    return object(response.jsonBody);
+  }
+
+  function targets(workout: Row): unknown[][] {
+    return (workout.steps as Row[])
+      .filter(step => step.type === 'exercise')
+      .map(step => [step.exerciseId, step.planned]);
+  }
+
+  const loggedSet = (fields: Row = {}) => ({
+    name: 'Demo', set: 'Set 1', planned: 2, actual: 2, difficulty: 'easy', notes: '', ...fields,
+  });
+
+  it('sends every set with the exercise, program and timing of its step', async () => {
+    const h = harness();
+    const programId = object((await h.save(programWithHold())).jsonBody).id;
+
+    const log = await logFromWorkoutScreen(await today(h), 'easy');
+
+    expect(log.exercises).toEqual([
+      {
+        name: 'Demo', set: 'Level 1 · Set 1 of 1', planned: 2, actual: 2, difficulty: 'easy', notes: '',
+        exerciseId: 'demo', programId, timed: false,
+      },
+      {
+        name: 'Hold', set: expect.any(String), planned: 30, actual: 30, difficulty: 'easy', notes: '',
+        exerciseId: 'hold', programId, timed: true,
+      },
+    ]);
+  });
+
+  it('adds two reps, and moves a hold to the next plank step, after two easy sessions', async () => {
+    const h = harness({ handlers: ['program-management', 'workouts', 'logs'] });
+    await h.save(programWithHold());
+    let workout = await today(h);
+    expect(targets(workout)).toEqual([['demo', 2], ['hold', 30]]);
+
+    expect((await h.log(await logFromWorkoutScreen(workout, 'easy'))).status).toBe(201);
+    workout = await today(h);
+    // One easy session is not enough.
+    expect(targets(workout)).toEqual([['demo', 2], ['hold', 30]]);
+
+    expect((await h.log(await logFromWorkoutScreen(workout, 'easy'))).status).toBe(201);
+    workout = await today(h);
+    expect(targets(workout)).toEqual([['demo', 4], ['hold', 45]]);
+    expect((workout.steps as Row[]).find(step => step.exerciseId === 'hold')).toMatchObject({ timer: 45 });
+  });
+
+  it('rests exercises logged from the workout screen and rotates to the others', async () => {
+    const h = harness({ handlers: ['program-management', 'workouts', 'logs'] });
+    const draft = program();
+    const ids = ['demo', 'second', 'third', 'fourth', 'fifth', 'sixth'];
+    await h.save({
+      ...draft,
+      exercises: ids.map(id => ({ ...draft.exercises[0], id, name: `Exercise ${id}` })),
+      trainingDays: { 'day-a': { exercises: ids, label: 'A' } },
+      progressionRules: { ...draft.progressionRules, maxExercisesPerSession: 3 },
+    });
+    const exerciseIds = (workout: Row) => targets(workout).map(([id]) => id);
+
+    let workout = await today(h);
+    expect(exerciseIds(workout)).toEqual(['demo', 'second', 'third']);
+    expect((await h.log(await logFromWorkoutScreen(workout, 'normal'))).status).toBe(201);
+
+    workout = await today(h);
+    expect(exerciseIds(workout)).toEqual(['fourth', 'fifth', 'sixth']);
+  });
+
+  it('ignores levels and sets saved before logged sets carried their ids', async () => {
+    const h = harness({ handlers: ['program-management', 'workouts', 'logs'] });
+    await h.save();
+    // What progression used to write: levels under "default", keyed by display name.
+    const legacy = { default: { Demo: { level: 1, sets: 2, reps: 9, consecutiveEasy: 1 }, Broken: 'not a level' } };
+    h.setLevels(structuredClone(legacy));
+    const workout = await today(h);
+    expect(targets(workout)).toEqual([['demo', 2]]);
+
+    for (const _session of [1, 2]) {
+      const log = await logFromWorkoutScreen(workout, 'easy');
+      const oldShape = (log.exercises as Row[])
+        .map(({ exerciseId: _exercise, programId: _program, timed: _timed, ...set }) => set);
+      expect((await h.log({ ...log, exercises: oldShape })).status).toBe(201);
+    }
+
+    // Not mapped onto the program: those levels counted from a placeholder, not the program.
+    expect(h.levels()).toEqual(legacy);
+    expect(targets(await today(h))).toEqual([['demo', 2]]);
+  });
+
+  it('takes the user from sign-in and ignores a program the user cannot open', async () => {
+    const h = harness({ handlers: ['program-management', 'workouts', 'logs'] });
+    await h.save();
+    const workout = await today(h);
+    // The program now belongs to another user.
+    [...h.saved.values()][0].partitionKey = 'someone-else';
+
+    for (const _session of [1, 2]) {
+      const log = await logFromWorkoutScreen(workout, 'easy');
+      expect((await h.log({ ...log, userId: 'someone-else' })).status).toBe(201);
+    }
+
+    expect(h.levels()).toEqual({});
+    expect(h.logRows.map(row => row.partitionKey)).toEqual(['synthetic', 'synthetic']);
+    expect(h.logRows.map(row => object(JSON.parse(String(row.data))).userId)).toEqual(['synthetic', 'synthetic']);
+  });
+
+  it.each<[string, unknown]>([
+    ['a body that is not an object', null],
+    ['a body that is a list', [loggedSet()]],
+    ['sets that are not a list', { date: '2026-09-07', exercises: 'Demo' }],
+    ['a set that is not an object', { date: '2026-09-07', exercises: ['Demo'] }],
+    ['an exercise id that is not text', { date: '2026-09-07', exercises: [loggedSet({ exerciseId: 7 })] }],
+    ['an empty program id', { date: '2026-09-07', exercises: [loggedSet({ programId: '' })] }],
+    ['a padded exercise id', { date: '2026-09-07', exercises: [loggedSet({ exerciseId: ' demo' })] }],
+    ['an over-long program id', { date: '2026-09-07', exercises: [loggedSet({ programId: 'p'.repeat(101) })] }],
+    ['a timed flag that is not true or false', { date: '2026-09-07', exercises: [loggedSet({ timed: 'yes' })] }],
+    ['more sets than a session holds', {
+      date: '2026-09-07', exercises: Array.from({ length: 201 }, () => loggedSet()),
+    }],
+    ['sets from more programs than a session holds', {
+      date: '2026-09-07', exercises: Array.from({ length: 11 }, (_, i) => loggedSet({ programId: `program-${i}` })),
+    }],
+  ])('rejects a log with %s and saves nothing', async (_case, body) => {
+    const h = harness({ handlers: ['logs'] });
+
+    const response = await h.log(body);
+
+    expect(response.status).toBe(400);
+    expect(h.logRows).toHaveLength(0);
+    expect(h.levels()).toEqual({});
   });
 });
 

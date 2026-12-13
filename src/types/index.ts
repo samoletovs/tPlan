@@ -105,6 +105,9 @@ export interface ExerciseStep {
   rest: number;
   timer?: number; // for timed holds (plank)
   aiTip?: string; // AI-generated coaching tip
+  /** Exercise and program the step was generated from; progression is stored under both. */
+  exerciseId?: string;
+  programId?: string;
 }
 
 export interface PreviousResult {
@@ -141,6 +144,11 @@ export interface ExerciseResult {
   actual: number;
   difficulty: Difficulty;
   notes: string;
+  /** Copied from the completed step, so the API updates that exercise's level. */
+  exerciseId?: string;
+  programId?: string;
+  /** A timed hold: `planned` and `actual` are seconds, not reps. */
+  timed?: boolean;
 }
 
 export interface WorkoutRecommendation {

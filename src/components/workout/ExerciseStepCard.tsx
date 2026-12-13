@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExerciseStep, ExerciseResult, PreviousResult, Difficulty } from '../../types';
+import { buildExerciseResult } from '../../utils/exerciseResult';
 import { CoachingTip } from './CoachingText';
 
 interface Props {
@@ -20,14 +21,12 @@ export default function ExerciseStepCard({ step, previousResults, onComplete }: 
   );
 
   function handleComplete() {
-    onComplete({
-      name: step.name,
-      set: step.meta,
+    onComplete(buildExerciseResult(step, {
       planned: step.planned,
       actual: reps,
       difficulty,
       notes,
-    });
+    }));
   }
 
   function handleRepsChange(value: string) {
