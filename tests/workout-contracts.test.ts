@@ -18,6 +18,7 @@ import es from '../src/i18n/es.json';
 import { validateProgramSchedule } from '../api/src/services/program-schedule';
 import { CC_PROGRAM } from '../api/src/data/cc-program';
 import { DEFAULT_PROGRESSION_RULES, isValidProgressionRules, prepareReviewedProgram } from '../src/utils/programReview';
+import { formatShortDate } from '../src/utils/format';
 import type { ExerciseStep } from '../src/types';
 
 interface Request {
@@ -59,7 +60,8 @@ function harness({ configured = false, trackConcurrentReads = false, content = J
   motivation: 'Ready when you are.', tips: ['', 'Move steadily.', ''],
   unsupportedAdjustment: false,
 }), finishReason = 'stop', locale = 'en', responses = [] as string[], providerError = false,
-deployment = 'synthetic', extractionDeployment = '' } = {}) {
+deployment = 'synthetic', extractionDeployment = '',
+handlers = ['program-management', 'programs', 'workouts'] } = {}) {
   const routes: Record<string, Handler> = {};
   const saved = new Map<string, Row>();
   const workouts: Row[] = [];
@@ -153,7 +155,7 @@ deployment = 'synthetic', extractionDeployment = '' } = {}) {
     }, { filename });
     return exports;
   }
-  for (const name of ['program-management', 'programs', 'workouts']) {
+  for (const name of handlers) {
     load(path.resolve('api', 'src', 'functions', `${name}.ts`));
   }
   return {
@@ -170,12 +172,17 @@ deployment = 'synthetic', extractionDeployment = '' } = {}) {
   };
 }
 
+// Chart.js needs a canvas. Tests read each chart's data from the props of these stand-ins.
+const LineChart = () => null;
+const BarChart = () => null;
+
 function renderPage({
-  file, initialState, translate, api,
+  file, initialState, translate, api, language = 'en',
 }: {
   file: string; initialState: unknown[];
   translate: (key: string, options?: Record<string, unknown>) => string;
   api: Record<string, unknown>;
+  language?: string;
 }) {
   const state = [...initialState];
   let cursor = 0;
@@ -193,11 +200,15 @@ function renderPage({
       useEffect() {},
     },
     'react/jsx-runtime': jsxRuntime,
-    'react-i18next': { useTranslation: () => ({ t: translate }) },
+    'react-i18next': {
+      useTranslation: () => ({ t: translate, i18n: { language, resolvedLanguage: language } }),
+    },
     'react-router-dom': {
       Link: ({ to, children, ...props }: Row) => createElement('a', { href: to, ...props }, children as ReactNode),
       useNavigate: () => api.navigate ?? (() => {}),
     },
+    'chart.js': { Chart: { register() {} } },
+    'react-chartjs-2': { Line: LineChart, Bar: BarChart },
     '../services/api': api,
     '../context/AuthContext': { useAuth: () => ({ user: null }) },
   };
@@ -237,7 +248,7 @@ function buttons(node: ReactNode): ReactElement<Row>[] {
   return [...found, ...buttons(node.props.children as ReactNode)];
 }
 
-function elements(node: ReactNode, type: string): ReactElement<Row>[] {
+function elements(node: ReactNode, type: unknown): ReactElement<Row>[] {
   if (Array.isArray(node)) return node.flatMap(child => elements(child, type));
   if (!isValidElement<Row>(node)) return [];
   const found = node.type === type ? [node] : [];
@@ -1084,5 +1095,116 @@ describe('exercise renderer', () => {
     expect(render(bad)).toContain(i18n.t('workout.coachingUnavailable'));
     expect(render({ motivation: 'Keep it steady.', coachingStatus: 'added' })).toContain('Keep it steady.');
     expect(i18n.t('workout.noteHelp')).not.toBe('workout.noteHelp');
+  });
+});
+
+describe('dashboard exercise trends', () => {
+  const logged = (name: string, label: string, planned: number, actual: number, difficulty: string) => ({
+    name, set: label, planned, actual, difficulty, notes: '',
+  });
+  // Stored out of date order. 3 Nov is a skipped day, 4 Nov has two sessions, 5 Nov logged
+  // no sets, and the plank is timed, so its sets record seconds held rather than reps.
+  const trainingLogs = (): Row[] => [
+    { date: '2026-11-04', workout: 'Synthetic evening', durationMin: 15, bodyWeightKg: null, exercises: [
+      logged('Full Push-ups', 'Level 5 · Set 1 of 1', 12, 13, 'easy'),
+      logged('Plank', 'Hold · 60s', 60, 60, 'normal'),
+    ] },
+    { date: '2026-11-02', workout: 'Synthetic push', durationMin: 30, bodyWeightKg: 80.4, exercises: [
+      logged('Full Push-ups', 'Level 5 · Set 1 of 2', 12, 12, 'easy'),
+      logged('Full Push-ups', 'Level 5 · Set 2 of 2', 12, 10, 'normal'),
+      logged('Plank', 'Hold · 45s', 45, 45, 'easy'),
+    ] },
+    { date: '2026-11-06', workout: 'Synthetic full body', durationMin: 25, bodyWeightKg: 80.1, exercises: [
+      logged('Full Push-ups', 'Level 5 · Set 1 of 2', 14, 14, 'easy'),
+      logged('Full Push-ups', 'Level 5 · Set 2 of 2', 14, 14, 'easy'),
+      logged('Full Squats', 'Level 5 · Set 1 of 1', 11, 11, 'easy'),
+    ] },
+    { date: '2026-11-05', workout: 'Synthetic mobility', durationMin: 10, bodyWeightKg: null, exercises: [] },
+    { date: '2026-11-04', workout: 'Synthetic legs', durationMin: 35, bodyWeightKg: null, exercises: [
+      logged('Full Squats', 'Level 5 · Set 1 of 2', 11, 11, 'normal'),
+      logged('Full Squats', 'Level 5 · Set 2 of 2', 11, 9, 'hard'),
+      logged('Plank', 'Hold · 60s', 60, 52, 'hard'),
+    ] },
+  ];
+
+  async function dashboard(logs: Row[]): Promise<Row> {
+    const h = harness({ handlers: ['logs'] });
+    h.setLogs(logs);
+    const response = await h.routes.getDashboard(request(null));
+    expect(response.status ?? 200).toBe(200);
+    return object(response.jsonBody);
+  }
+
+  function chartData(tree: ReactNode, title: string, chart: unknown): Row | undefined {
+    const card = elements(tree, 'div').find(div => div.props.className === 'card'
+      && elements(div.props.children as ReactNode, 'label').some(label => label.props.children === title));
+    const [element] = card ? elements(card.props.children as ReactNode, chart) : [];
+    return element ? object(element.props.data) : undefined;
+  }
+
+  it('returns the best set per exercise and the difficulty counts for each training date', async () => {
+    const stats = await dashboard(trainingLogs());
+
+    expect(stats.repsPerExercise).toEqual([
+      { date: '2026-11-02', exercise: 'Full Push-ups', reps: 12 },
+      { date: '2026-11-02', exercise: 'Plank', reps: 45 },
+      { date: '2026-11-04', exercise: 'Full Push-ups', reps: 13 },
+      { date: '2026-11-04', exercise: 'Full Squats', reps: 11 },
+      { date: '2026-11-04', exercise: 'Plank', reps: 60 },
+      { date: '2026-11-06', exercise: 'Full Push-ups', reps: 14 },
+      { date: '2026-11-06', exercise: 'Full Squats', reps: 11 },
+    ]);
+    expect(stats.difficultyDistribution).toEqual([
+      { date: '2026-11-02', easy: 2, normal: 1, hard: 0 },
+      { date: '2026-11-04', easy: 1, normal: 2, hard: 2 },
+      { date: '2026-11-06', easy: 3, normal: 0, hard: 0 },
+    ]);
+    const counted = (stats.difficultyDistribution as Row[])
+      .reduce((sum, day) => sum + Number(day.easy) + Number(day.normal) + Number(day.hard), 0);
+    expect(counted).toBe(trainingLogs().flatMap(log => log.exercises as Row[]).length);
+  });
+
+  it.each<[string, Row[]]>([
+    ['no logs', []],
+    ['only a log without sets', [{ date: '2026-11-05', durationMin: 10, bodyWeightKg: 80.2, exercises: [] }]],
+  ])('keeps both trend charts hidden with %s', async (_case, logs) => {
+    const stats = await dashboard(logs);
+    expect(stats).toMatchObject({ repsPerExercise: [], difficultyDistribution: [] });
+
+    const tree = renderPage({
+      file: 'Dashboard', initialState: [stats, false, [], null], translate: key => key, api: {},
+    }).tree();
+    expect(chartData(tree, 'dashboard.repsChart', LineChart)).toBeUndefined();
+    expect(chartData(tree, 'dashboard.difficultyChart', BarChart)).toBeUndefined();
+  });
+
+  it.each(['en', 'ru', 'lv', 'es'])('renders both trend charts from the dashboard response in %s', async language => {
+    const stats = await dashboard(trainingLogs());
+    const i18n = createInstance();
+    await i18n.init({ lng: language, resources: {
+      en: { translation: en }, ru: { translation: ru }, lv: { translation: lv }, es: { translation: es },
+    } });
+    const tree = renderPage({
+      file: 'Dashboard', initialState: [stats, false, [], null],
+      translate: (key, options) => i18n.t(key, options), api: {}, language,
+    }).tree();
+    const labels = ['2026-11-02', '2026-11-04', '2026-11-06'].map(date => formatShortDate(date, language));
+
+    expect(chartData(tree, i18n.t('dashboard.repsChart'), LineChart)).toMatchObject({
+      labels,
+      datasets: [
+        { label: 'Full Push-ups', data: [12, 13, 14] },
+        { label: 'Plank', data: [45, 60, null] },
+        { label: 'Full Squats', data: [null, 11, 11] },
+      ],
+    });
+    expect(chartData(tree, i18n.t('dashboard.difficultyChart'), BarChart)).toMatchObject({
+      labels,
+      datasets: [
+        { label: i18n.t('workout.easy'), data: [2, 1, 3] },
+        { label: i18n.t('workout.normal'), data: [1, 2, 0] },
+        { label: i18n.t('workout.hard'), data: [0, 2, 0] },
+      ],
+    });
   });
 });

@@ -164,7 +164,9 @@ export interface DashboardStats {
   maxStreak: number;
   lastWeight: number | null;
   weightHistory: { date: string; weight: number }[];
+  /** Best set per exercise per training date, oldest first; a timed hold reports seconds. */
   repsPerExercise: { date: string; exercise: string; reps: number }[];
+  /** Sets rated easy, normal or hard per training date, oldest first. */
   difficultyDistribution: { date: string; easy: number; normal: number; hard: number }[];
 }
 
