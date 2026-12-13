@@ -2,6 +2,7 @@ import { useState, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExerciseStep, ExerciseResult, PreviousResult, Difficulty } from '../../types';
 import { timerAlert } from '../../utils/audio';
+import { buildExerciseResult } from '../../utils/exerciseResult';
 import { CoachingTip } from './CoachingText';
 
 function fmtTime(s: number) {
@@ -52,14 +53,12 @@ export default function TimedExerciseStep({ step, previousResults, onComplete }:
 
   function handleComplete() {
     if (intervalRef.current) clearInterval(intervalRef.current);
-    onComplete({
-      name: step.name,
-      set: step.meta,
+    onComplete(buildExerciseResult(step, {
       planned: totalSec,
       actual: totalSec - remaining,
       difficulty,
       notes,
-    });
+    }));
   }
 
   const cls = remaining <= 5 ? 'end' : remaining <= 10 ? 'warn' : '';

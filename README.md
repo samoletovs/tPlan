@@ -61,6 +61,16 @@ can be removed. Re-upload a corrected copy rather than guessing a lost mapping.
 When named training days exist, every exercise must belong to at least one day;
 empty exercise slots are only supported by genuinely unrestricted legacy programs.
 
+## Progression contract
+
+Levels are stored per program exercise. Every set the workout screen logs carries the
+`exerciseId` and `programId` of the step it completes, and whether it was a timed hold.
+Saving the log updates the level that the next workout is generated from, and rest-day
+rotation uses the same two ids. Two consecutive sessions rated easy add two reps; a timed
+hold moves through 30, 45, 60, 90 and 120 seconds. Only programs the user can open count.
+Sets logged before they carried ids change no level, and the `default` levels that older
+logs wrote, keyed by display name, are left unread.
+
 ## Stack
 
 - React 19, TypeScript, Vite, i18next, and Chart.js
@@ -96,7 +106,9 @@ checks. It does not contact the model or storage services.
 Catalog recovery checks also render the actual Programs and Schedule pages with
 injected state, exercise their delete/toggle callbacks, and use mocked APIs. Dashboard
 checks render the actual Dashboard page from the handler's exercise and difficulty
-trends, with chart components stubbed. These are local source-level regressions,
+trends, with chart components stubbed. Progression checks complete generated workouts
+on the actual set screens, save them through the workout page and the logging handler,
+and generate the next workout. These are local source-level regressions,
 not browser or hosted Functions integration tests.
 
 ## Status

@@ -5,6 +5,7 @@ import { recallForPrompt, fenceUserText } from '../memory/index.js';
 import { readProgramSchedule, ProgramScheduleError } from '../services/program-schedule.js';
 import { parseCoachingResponse, InvalidCoachingError, type CoachingStep } from '../services/coaching.js';
 import { buildChatBody } from '../services/chat-request.js';
+import { holdSeconds, lastDoneByExercise, levelsForProgram, resolveExerciseLevel } from '../services/progression.js';
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const STREAK_GAP_TOLERANCE_DAYS = 1.5;
@@ -186,16 +187,8 @@ app.http('generateWorkout', {
     recentLogs.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     const last5 = recentLogs.slice(0, 5);
 
-    // Build per-exercise last-done date map from recent logs
-    const exerciseLastDone: Record<string, string> = {}; // exerciseId → date string
-    for (const log of recentLogs.slice(0, 14)) { // look back ~2 weeks
-      for (const ex of (log.exercises || [])) {
-        const exId = ex.exerciseId || ex.name;
-        if (exId && !exerciseLastDone[exId]) {
-          exerciseLastDone[exId] = log.date;
-        }
-      }
-    }
+    // Last date each program exercise was done, from the logged sets' ids; looks back ~2 weeks
+    const exerciseLastDone = lastDoneByExercise(recentLogs.slice(0, 14));
 
     // 5. Calculate streak
     const logDates = [...new Set(recentLogs.map(l => l.date))].sort((a, b) => b.localeCompare(a));
@@ -222,7 +215,7 @@ app.http('generateWorkout', {
       const program = programsMap[slot.programId];
       if (!program) continue;
 
-      const levels = user.currentLevels[slot.programId] || {};
+      const levels = levelsForProgram(user.currentLevels, slot.programId);
 
       // Resolve training day type: use program's defaultSchedule to find
       // which trainingDay type applies today (e.g. "push_core", "pull_legs")
@@ -259,7 +252,7 @@ app.http('generateWorkout', {
       // Apply progression rules, rest filtering, and rotation
       const maxPerSession = program.progressionRules?.maxExercisesPerSession || 10;
       const defaultRestDays = program.progressionRules?.restDaysBetweenSameMuscle ?? 1;
-      const steps = buildProgramSteps(program, levels, trainingDayType, previousResults, exerciseLastDone, todayMs, maxPerSession, defaultRestDays, locale);
+      const steps = buildProgramSteps(program, levels, trainingDayType, previousResults, exerciseLastDone.get(slot.programId) ?? new Map(), todayMs, maxPerSession, defaultRestDays, locale);
       allSteps.push(...steps);
       titles.push(`${program.name}${trainingDayType ? ` (${program.trainingDays?.[trainingDayType]?.label || trainingDayType})` : ''}`);
     }
@@ -350,10 +343,10 @@ app.http('generateWorkout', {
 
 function buildProgramSteps(
   program: any,
-  levels: any,
+  levels: Record<string, unknown>,
   slot: string,
   previousResults: any[],
-  exerciseLastDone: Record<string, string>,
+  lastDone: ReadonlyMap<string, string>,
   todayMs: number,
   maxPerSession: number,
   defaultRestDays: number,
@@ -373,9 +366,9 @@ function buildProgramSteps(
   const ready: any[] = [];
   const needsRest: any[] = [];
   for (const exercise of eligible) {
-    const lastDone = exerciseLastDone[exercise.id];
-    if (lastDone) {
-      const daysSince = (todayMs - new Date(lastDone).getTime()) / DAY_MS;
+    const lastDoneDate = lastDone.get(exercise.id);
+    if (lastDoneDate) {
+      const daysSince = (todayMs - new Date(lastDoneDate).getTime()) / DAY_MS;
       const restRequired = exercise.restDaysBetween ?? defaultRestDays;
       if (daysSince <= restRequired) {
         needsRest.push(exercise);
@@ -392,8 +385,8 @@ function buildProgramSteps(
   if (selected.length > maxPerSession) {
     // Sort by: least recently done first (prioritize exercises not done in a while)
     selected.sort((a: any, b: any) => {
-      const aDate = exerciseLastDone[a.id] || '2000-01-01';
-      const bDate = exerciseLastDone[b.id] || '2000-01-01';
+      const aDate = lastDone.get(a.id) || '2000-01-01';
+      const bDate = lastDone.get(b.id) || '2000-01-01';
       return aDate.localeCompare(bDate); // oldest first
     });
     selected = selected.slice(0, maxPerSession);
@@ -404,8 +397,8 @@ function buildProgramSteps(
   const MIN_EXERCISES = 3;
   if (selected.length < MIN_EXERCISES && needsRest.length > 0) {
     needsRest.sort((a: any, b: any) => {
-      const aDate = exerciseLastDone[a.id] || '2000-01-01';
-      const bDate = exerciseLastDone[b.id] || '2000-01-01';
+      const aDate = lastDone.get(a.id) || '2000-01-01';
+      const bDate = lastDone.get(b.id) || '2000-01-01';
       return aDate.localeCompare(bDate); // most rested first
     });
     const needed = MIN_EXERCISES - selected.length;
@@ -415,7 +408,8 @@ function buildProgramSteps(
   // 5. Build steps for selected exercises
   const steps: any[] = [];
   for (const exercise of selected) {
-    const exLevel = levels[exercise.id] || { level: exercise.startLevel || 1, sets: exercise.defaultSets || 2, reps: exercise.defaultReps || 5 };
+    // Logging updates this same level: see applySessionProgression.
+    const exLevel = resolveExerciseLevel(exercise, levels);
 
     const levelDef = (program.levels || []).find((l: any) =>
       l.exerciseId === exercise.id && l.level === exLevel.level
@@ -425,14 +419,15 @@ function buildProgramSteps(
     const technique = levelDef?.technique || exercise.technique || '';
 
     if (exercise.type === 'timed') {
+      const seconds = holdSeconds(exLevel);
       steps.push({
         type: 'exercise',
         name,
-        meta: t(locale, 'meta.hold', { seconds: exLevel.durationSec || exLevel.reps }),
+        meta: t(locale, 'meta.hold', { seconds }),
         technique,
         tempo: 'hold',
-        timer: exLevel.durationSec || exLevel.reps,
-        planned: exLevel.durationSec || exLevel.reps,
+        timer: seconds,
+        planned: seconds,
         rest: 0,
         exerciseId: exercise.id,
         programId: program.id,

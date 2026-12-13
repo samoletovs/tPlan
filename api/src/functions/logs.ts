@@ -2,6 +2,8 @@ import { app, HttpRequest, HttpResponseInit } from '@azure/functions';
 import { getTable, getUserId } from '../db.js';
 import { rememberWorkout } from '../memory/index.js';
 import { buildDashboardTrends } from '../services/dashboard-trends.js';
+import { readProgramSchedule, type ScheduledExercise } from '../services/program-schedule.js';
+import { applySessionProgression, isWorkoutLogBody, loggedProgramIds } from '../services/progression.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const STREAK_GAP_TOLERANCE_DAYS = 1.5;
@@ -14,7 +16,11 @@ app.http('saveLogs', {
     const userId = getUserId(req.headers);
     if (!userId) return { status: 401, jsonBody: { error: 'Unauthorized' } };
 
-    const body = await req.json() as Record<string, unknown>;
+    let body: unknown;
+    try { body = await req.json(); } catch {
+      return { status: 400, jsonBody: { error: 'Invalid JSON body' } };
+    }
+    if (!isWorkoutLogBody(body)) return { status: 400, jsonBody: { error: 'Invalid workout log' } };
     const logId = `${body.date}-${Date.now()}`;
 
     const log = {
@@ -33,7 +39,7 @@ app.http('saveLogs', {
     }, 'Replace');
 
     // Update user's current levels based on exercise difficulty
-    await updateProgression(userId, log);
+    await updateProgression(userId, Array.isArray(body.exercises) ? body.exercises : []);
 
     // Record what this session revealed about the user. Deliberately after the log is
     // safely stored: memory is an enhancement, and losing a workout to remember it
@@ -168,59 +174,59 @@ app.http('getDashboard', {
 });
 
 /**
- * Progressive overload: check logged difficulty and update user levels.
- * Rule: 2 consecutive "easy" → +2 reps (or +1 level if at max reps)
- * "hard" → no change
+ * Progressive overload: applies the session's difficulty ratings to the user's levels.
+ * Rules: 2 consecutive "easy" sessions → +2 reps, or the next step of a timed hold.
+ * A set counts only if it names an exercise of a program the user can open.
  */
-async function updateProgression(userId: string, log: any) {
-  const exercises = log.exercises || [];
-  if (exercises.length === 0) return;
+async function updateProgression(userId: string, sets: readonly unknown[]) {
+  const programIds = loggedProgramIds(sets);
+  if (programIds.length === 0) return;
 
-  // Group by exerciseId + programId
-  const grouped = new Map<string, any[]>();
-  for (const ex of exercises) {
-    const key = `${ex.programId || 'default'}:${ex.exerciseId || ex.name}`;
-    if (!grouped.has(key)) grouped.set(key, []);
-    grouped.get(key)!.push(ex);
-  }
-
-  const userTable = getTable('tplanUsers');
   try {
+    const programs = await loadProgramExercises(userId, programIds);
+    if (programs.size === 0) return;
+
+    const userTable = getTable('tplanUsers');
     const userEntity = await userTable.getEntity(userId, 'profile');
-    const currentLevels = JSON.parse(userEntity.currentLevels as string || '{}');
-
-    for (const [key, sets] of grouped) {
-      const [programId, exerciseId] = key.split(':');
-      const allEasy = sets.every((s: any) => s.difficulty === 'easy');
-      const anyHard = sets.some((s: any) => s.difficulty === 'hard');
-
-      const progLevels = currentLevels[programId] || {};
-      const exLevel = progLevels[exerciseId] || { level: 1, sets: 2, reps: 5, consecutiveEasy: 0 };
-
-      if (allEasy) {
-        exLevel.consecutiveEasy = (exLevel.consecutiveEasy || 0) + 1;
-        if (exLevel.consecutiveEasy >= 2) {
-          exLevel.reps += 2;
-          exLevel.consecutiveEasy = 0;
-        }
-      } else if (anyHard) {
-        exLevel.consecutiveEasy = 0;
-      } else {
-        // Normal — reset consecutive but keep reps
-        exLevel.consecutiveEasy = 0;
-      }
-
-      progLevels[exerciseId] = exLevel;
-      currentLevels[programId] = progLevels;
-    }
+    const currentLevels: unknown = JSON.parse(userEntity.currentLevels as string || '{}');
 
     await userTable.updateEntity({
       ...userEntity,
-      currentLevels: JSON.stringify(currentLevels),
+      currentLevels: JSON.stringify(applySessionProgression(currentLevels, sets, programs)),
     } as any, 'Merge');
   } catch (err) {
     console.warn('Progression update skipped:', { userId, error: err });
   }
+}
+
+/**
+ * Exercises of each named program, found as workout generation finds them: a global
+ * program first, then the user's own. Another user's program is never read. A damaged
+ * program is skipped, because generation refuses it too.
+ */
+async function loadProgramExercises(
+  userId: string,
+  programIds: readonly string[],
+): Promise<Map<string, ScheduledExercise[]>> {
+  const table = getTable('tplanPrograms');
+  const programs = new Map<string, ScheduledExercise[]>();
+  for (const programId of programIds) {
+    for (const partition of ['global', userId]) {
+      let entity: Record<string, unknown>;
+      try {
+        entity = await table.getEntity(partition, programId);
+      } catch {
+        continue;
+      }
+      try {
+        programs.set(programId, readProgramSchedule(entity).exercises);
+      } catch {
+        // Damaged schedule: generation cannot run this program either.
+      }
+      break;
+    }
+  }
+  return programs;
 }
 
 function getLocalDateKey(date: Date = new Date()): string {

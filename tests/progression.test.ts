@@ -6,6 +6,7 @@ import {
   updateLevels,
   calculateStreak,
 } from '../src/utils/progression';
+import { progressedHold, progressedReps } from '../api/src/services/progression';
 import type { CurrentLevels, ExerciseResult } from '../src/types';
 
 describe('progression — shouldProgress', () => {
@@ -143,6 +144,34 @@ describe('progression — getPlankProgression', () => {
     state.consecutiveEasy = 1;
     state = getPlankProgression(state.durationSec, 'easy', state.consecutiveEasy);
     expect(state.durationSec).toBe(120); // stays capped
+  });
+});
+
+// The API keeps its own copy of these rules because it is built and deployed on its own.
+describe('progression — the API applies the same rules', () => {
+  const ratings = ['easy', 'normal', 'hard'] as const;
+  const streaks = [0, 1, 2, 5];
+
+  it('adds reps exactly as getProgressedReps does', () => {
+    for (const difficulty of ratings) {
+      for (const consecutiveEasy of streaks) {
+        for (const reps of [1, 5, 10, 12]) {
+          expect(progressedReps(reps, difficulty, consecutiveEasy))
+            .toEqual(getProgressedReps(reps, difficulty, consecutiveEasy));
+        }
+      }
+    }
+  });
+
+  it('steps holds exactly as getPlankProgression does, on and off the plank steps', () => {
+    for (const difficulty of ratings) {
+      for (const consecutiveEasy of streaks) {
+        for (const seconds of [20, 30, 45, 50, 60, 90, 120, 150]) {
+          expect(progressedHold(seconds, difficulty, consecutiveEasy))
+            .toEqual(getPlankProgression(seconds, difficulty, consecutiveEasy));
+        }
+      }
+    }
   });
 });
 
