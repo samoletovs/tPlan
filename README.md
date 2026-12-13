@@ -90,12 +90,14 @@ npm run build --prefix api
 npm run build
 ```
 
-`tests/workout-contracts.test.ts` runs actual extraction, program, and workout
-handlers with synthetic responses and in-memory storage, plus React renderer
+`tests/workout-contracts.test.ts` runs actual extraction, program, workout and
+dashboard handlers with synthetic responses and in-memory storage, plus React renderer
 checks. It does not contact the model or storage services.
 Catalog recovery checks also render the actual Programs and Schedule pages with
-injected state, exercise their delete/toggle callbacks, and use mocked APIs. These
-are local source-level regressions, not browser or hosted Functions integration tests.
+injected state, exercise their delete/toggle callbacks, and use mocked APIs. Dashboard
+checks render the actual Dashboard page from the handler's exercise and difficulty
+trends, with chart components stubbed. These are local source-level regressions,
+not browser or hosted Functions integration tests.
 
 ## Status
 

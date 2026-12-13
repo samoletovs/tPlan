@@ -1,6 +1,7 @@
 import { app, HttpRequest, HttpResponseInit } from '@azure/functions';
 import { getTable, getUserId } from '../db.js';
 import { rememberWorkout } from '../memory/index.js';
+import { buildDashboardTrends } from '../services/dashboard-trends.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const STREAK_GAP_TOLERANCE_DAYS = 1.5;
@@ -146,6 +147,9 @@ app.http('getDashboard', {
     }
     maxStreak = Math.max(maxStreak, currentStreak);
 
+    // Reuses the logs loaded above: the trends add no storage query.
+    const trends = buildDashboardTrends(logs);
+
     return {
       jsonBody: {
         totalWorkouts: logs.length,
@@ -156,8 +160,8 @@ app.http('getDashboard', {
         maxStreak,
         lastWeight,
         weightHistory: weightHistory.slice(0, 20),
-        repsPerExercise: [],
-        difficultyDistribution: [],
+        repsPerExercise: trends.repsPerExercise,
+        difficultyDistribution: trends.difficultyDistribution,
       },
     };
   },
