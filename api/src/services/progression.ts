@@ -17,6 +17,16 @@ export interface LevelledExercise {
   defaultReps?: unknown;
 }
 
+export interface ProgressionProgram {
+  exercises: readonly LevelledExercise[];
+  progressionRules?: unknown;
+}
+
+interface SessionProgressionRules {
+  consecutiveEasyThreshold: number;
+  repsIncrement: number;
+}
+
 export interface ExerciseLevel {
   level: number;
   sets: number;
@@ -35,7 +45,7 @@ export const MAX_LOGGED_SETS = 200;
 /** Most programs that one log may name. Saving a log reads each one. */
 export const MAX_LOGGED_PROGRAMS = 10;
 
-// The rules of src/utils/progression.ts. tests/progression.test.ts checks that both agree.
+// Legacy defaults match src/utils/progression.ts.
 const EASY_SESSIONS_TO_PROGRESS = 2;
 const REPS_INCREMENT = 2;
 const HOLD_STEPS_SEC = [30, 45, 60, 90, 120];
@@ -102,31 +112,33 @@ export function holdSeconds(level: ExerciseLevel): number {
   return level.durationSec ?? level.reps;
 }
 
-/** Two consecutive easy sessions add two reps. A normal or hard session restarts the count. */
+/** Easy sessions add reps at the configured threshold. Other ratings restart the count. */
 export function progressedReps(
   currentReps: number,
   difficulty: Difficulty,
   consecutiveEasy: number,
+  rules: SessionProgressionRules = defaultRules(),
 ): { reps: number; consecutiveEasy: number } {
   if (difficulty !== 'easy') return { reps: currentReps, consecutiveEasy: 0 };
   const easy = consecutiveEasy + 1;
-  return easy >= EASY_SESSIONS_TO_PROGRESS
-    ? { reps: currentReps + REPS_INCREMENT, consecutiveEasy: 0 }
+  return easy >= rules.consecutiveEasyThreshold
+    ? { reps: currentReps + rules.repsIncrement, consecutiveEasy: 0 }
     : { reps: currentReps, consecutiveEasy: easy };
 }
 
 /**
- * Two consecutive easy sessions move a hold to the next step: 30, 45, 60, 90, 120 seconds.
+ * Easy sessions move a hold to the next step: 30, 45, 60, 90, 120 seconds.
  * A hold that is not on a step keeps its duration.
  */
 export function progressedHold(
   currentSec: number,
   difficulty: Difficulty,
   consecutiveEasy: number,
+  threshold = EASY_SESSIONS_TO_PROGRESS,
 ): { durationSec: number; consecutiveEasy: number } {
   if (difficulty !== 'easy') return { durationSec: currentSec, consecutiveEasy: 0 };
   const easy = consecutiveEasy + 1;
-  if (easy < EASY_SESSIONS_TO_PROGRESS) return { durationSec: currentSec, consecutiveEasy: easy };
+  if (easy < threshold) return { durationSec: currentSec, consecutiveEasy: easy };
   const step = HOLD_STEPS_SEC.indexOf(currentSec);
   const next = step >= 0 && step < HOLD_STEPS_SEC.length - 1 ? HOLD_STEPS_SEC[step + 1] : currentSec;
   return { durationSec: next, consecutiveEasy: 0 };
@@ -144,7 +156,7 @@ export function progressedHold(
 export function applySessionProgression(
   currentLevels: unknown,
   sets: readonly unknown[],
-  programs: ReadonlyMap<string, readonly LevelledExercise[]>,
+  programs: ReadonlyMap<string, ProgressionProgram>,
 ): Record<string, unknown> {
   const ratings = new Map<string, Map<string, unknown[]>>();
   for (const set of sets) {
@@ -158,24 +170,42 @@ export function applySessionProgression(
 
   const updated: Record<string, unknown> = isRecord(currentLevels) ? { ...currentLevels } : {};
   for (const [programId, exercises] of ratings) {
-    const definitions = programs.get(programId);
-    if (!definitions) continue;
+    const program = programs.get(programId);
+    if (!program) continue;
+    const rules = resolveProgressionRules(program.progressionRules);
     const programLevels = { ...levelsForProgram(updated, programId) };
     let changed = false;
     for (const [exerciseId, difficulties] of exercises) {
-      const exercise = definitions.find(candidate => candidate.id === exerciseId);
+      const exercise = program.exercises.find(candidate => candidate.id === exerciseId);
       if (!exercise) continue;
       const current = resolveExerciseLevel(exercise, programLevels);
       const difficulty = sessionDifficulty(difficulties);
       const next = exercise.type === 'timed'
-        ? { ...current, ...progressedHold(holdSeconds(current), difficulty, current.consecutiveEasy) }
-        : { ...current, ...progressedReps(current.reps, difficulty, current.consecutiveEasy) };
+        ? { ...current, ...progressedHold(holdSeconds(current), difficulty, current.consecutiveEasy, rules.consecutiveEasyThreshold) }
+        : { ...current, ...progressedReps(current.reps, difficulty, current.consecutiveEasy, rules) };
       setOwn(programLevels, exerciseId, next);
       changed = true;
     }
     if (changed) setOwn(updated, programId, programLevels);
   }
   return updated;
+}
+
+function defaultRules(): SessionProgressionRules {
+  return { consecutiveEasyThreshold: EASY_SESSIONS_TO_PROGRESS, repsIncrement: REPS_INCREMENT };
+}
+
+function resolveProgressionRules(value: unknown): SessionProgressionRules {
+  const defaults = defaultRules();
+  if (!isRecord(value)) return defaults;
+  return {
+    consecutiveEasyThreshold: positiveSafeInteger(value.consecutiveEasyThreshold) ?? defaults.consecutiveEasyThreshold,
+    repsIncrement: positiveSafeInteger(value.repsIncrement) ?? defaults.repsIncrement,
+  };
+}
+
+function positiveSafeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
 /**
