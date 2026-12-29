@@ -1039,6 +1039,62 @@ describe('progression from the workout screen', () => {
     expect((workout.steps as Row[]).find(step => step.exerciseId === 'hold')).toMatchObject({ timer: 45 });
   });
 
+  it('uses each logged program’s threshold and increment, including for timed holds', async () => {
+    const h = harness({ handlers: ['program-management', 'logs'] });
+    const draft = programWithHold();
+    const fast = object((await h.save({
+      ...draft, name: 'Fast', progressionRules: { ...draft.progressionRules, consecutiveEasyThreshold: 1, repsIncrement: 3 },
+    })).jsonBody).id as string;
+    const slow = object((await h.save({
+      ...draft, name: 'Slow', progressionRules: { ...draft.progressionRules, consecutiveEasyThreshold: 3, repsIncrement: 5 },
+    })).jsonBody).id as string;
+    const sets = [fast, slow].flatMap(programId => [
+      loggedSet({ programId, exerciseId: 'demo' }),
+      loggedSet({ programId, exerciseId: 'hold', timed: true }),
+    ]);
+
+    for (const [fastReps, slowReps, fastHold, slowHold] of [
+      [5, 2, 45, 30], [8, 2, 60, 30], [11, 7, 90, 45],
+    ]) {
+      expect((await h.log({ date: '2026-09-07', exercises: sets })).status).toBe(201);
+      expect(object(object(h.levels()[fast]).demo).reps).toBe(fastReps);
+      expect(object(object(h.levels()[slow]).demo).reps).toBe(slowReps);
+      expect(object(object(h.levels()[fast]).hold).durationSec).toBe(fastHold);
+      expect(object(object(h.levels()[slow]).hold).durationSec).toBe(slowHold);
+    }
+  });
+
+  it.each([undefined, '{', 'null', JSON.stringify({ repsIncrement: -1, consecutiveEasyThreshold: 1.5 })])(
+    'uses legacy defaults for missing or invalid progression rules: %s', async rules => {
+      const h = harness({ handlers: ['program-management', 'logs'] });
+      const id = object((await h.save()).jsonBody).id as string;
+      [...h.saved.values()][0].progressionRules = rules;
+      const log = { date: '2026-09-07', exercises: [loggedSet({ programId: id, exerciseId: 'demo' })] };
+      expect((await h.log(log)).status).toBe(201);
+      expect(object(object(h.levels()[id]).demo).reps).toBe(2);
+      expect((await h.log(log)).status).toBe(201);
+      expect(object(object(h.levels()[id]).demo).reps).toBe(4);
+    },
+  );
+
+  it('resets a custom threshold on mixed ratings and falls back per invalid rule', async () => {
+    const h = harness({ handlers: ['program-management', 'logs'] });
+    const id = object((await h.save({
+      ...program(), progressionRules: { consecutiveEasyThreshold: 3, repsIncrement: 0 },
+    })).jsonBody).id as string;
+    const set = loggedSet({ programId: id, exerciseId: 'demo' });
+    const log = async (exercises: Row[]) => {
+      expect((await h.log({ date: '2026-09-07', exercises })).status).toBe(201);
+      return object(object(h.levels()[id]).demo);
+    };
+
+    expect(await log([set])).toMatchObject({ reps: 2, consecutiveEasy: 1 });
+    expect(await log([set, { ...set, difficulty: 'hard' }])).toMatchObject({ reps: 2, consecutiveEasy: 0 });
+    expect(await log([set])).toMatchObject({ reps: 2, consecutiveEasy: 1 });
+    expect(await log([set])).toMatchObject({ reps: 2, consecutiveEasy: 2 });
+    expect(await log([set])).toMatchObject({ reps: 4, consecutiveEasy: 0 });
+  });
+
   it('rests exercises logged from the workout screen and rotates to the others', async () => {
     const h = harness({ handlers: ['program-management', 'workouts', 'logs'] });
     const draft = program();

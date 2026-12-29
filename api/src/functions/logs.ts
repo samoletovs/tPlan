@@ -2,8 +2,8 @@ import { app, HttpRequest, HttpResponseInit } from '@azure/functions';
 import { getTable, getUserId } from '../db.js';
 import { rememberWorkout } from '../memory/index.js';
 import { buildDashboardTrends } from '../services/dashboard-trends.js';
-import { readProgramSchedule, type ScheduledExercise } from '../services/program-schedule.js';
-import { applySessionProgression, isWorkoutLogBody, loggedProgramIds } from '../services/progression.js';
+import { readProgramSchedule } from '../services/program-schedule.js';
+import { applySessionProgression, isWorkoutLogBody, loggedProgramIds, type ProgressionProgram } from '../services/progression.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const STREAK_GAP_TOLERANCE_DAYS = 1.5;
@@ -175,7 +175,8 @@ app.http('getDashboard', {
 
 /**
  * Progressive overload: applies the session's difficulty ratings to the user's levels.
- * Rules: 2 consecutive "easy" sessions → +2 reps, or the next step of a timed hold.
+ * Each program's easy-session threshold and rep increment govern its exercises;
+ * timed holds use the same threshold and advance through their fixed duration steps.
  * A set counts only if it names an exercise of a program the user can open.
  */
 async function updateProgression(userId: string, sets: readonly unknown[]) {
@@ -207,9 +208,9 @@ async function updateProgression(userId: string, sets: readonly unknown[]) {
 async function loadProgramExercises(
   userId: string,
   programIds: readonly string[],
-): Promise<Map<string, ScheduledExercise[]>> {
+): Promise<Map<string, ProgressionProgram>> {
   const table = getTable('tplanPrograms');
-  const programs = new Map<string, ScheduledExercise[]>();
+  const programs = new Map<string, ProgressionProgram>();
   for (const programId of programIds) {
     for (const partition of ['global', userId]) {
       let entity: Record<string, unknown>;
@@ -219,7 +220,14 @@ async function loadProgramExercises(
         continue;
       }
       try {
-        programs.set(programId, readProgramSchedule(entity).exercises);
+        const exercises = readProgramSchedule(entity).exercises;
+        let progressionRules: unknown;
+        try {
+          progressionRules = JSON.parse(String(entity.progressionRules ?? '{}'));
+        } catch {
+          progressionRules = undefined;
+        }
+        programs.set(programId, { exercises, progressionRules });
       } catch {
         // Damaged schedule: generation cannot run this program either.
       }
